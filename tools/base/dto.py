@@ -4,8 +4,9 @@ Provides standardized response formats across all paper sources.
 """
 
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from core.models.enums import PaperSource, SourceType
+from core.models.identifiers import normalize_doi, is_doi
 from enum import Enum
 
 
@@ -31,6 +32,25 @@ class PaperMetadata(BaseModel):
     citation_count: Optional[int] = None
     source: Optional[PaperSource] = None
     raw_metadata: Optional[Dict[str, Any]] = None
+
+    @field_validator('doi')
+    @classmethod
+    def validate_doi(cls, v):
+        """
+        Keep the doi field holding a bare DOI and nothing else.
+
+        Mirrors Paper.validate_doi so the invariant holds on the way in from a
+        repository as well as on the persisted entity.
+        """
+        if v is None:
+            return None
+        normalized = normalize_doi(v)
+        if not is_doi(normalized):
+            raise ValueError(
+                f"doi must be a bare DOI (10.xxxx/yyyy), got {v!r}. "
+                f"Identifiers from other schemes belong in their own field."
+            )
+        return normalized
 
 
 class DownloadResult(BaseModel):

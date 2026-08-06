@@ -64,6 +64,24 @@ document content with citations.
 mcp = FastMCP("research-server", version="1.0.0", auth=auth, instructions=server_instructions)
 
 
+def _build_paper_url(paper) -> str:
+    """
+    Build the public URL for a paper from its typed identifiers.
+
+    Coalesces in preference order - DOI link first, then the OpenAlex landing
+    page - without ever moving one identifier scheme into another's field.
+    Accepts anything carrying .doi / .openalex_id (Paper or PaperMetadata).
+
+    Returns an empty string when no identifier yields a URL.
+    """
+    if paper.doi:
+        # DOIs are stored bare (see PaperRepositoryBase._clean_doi)
+        return f"https://doi.org/{paper.doi}"
+    if paper.openalex_id:
+        return paper.openalex_id
+    return ""
+
+
 def _build_fetch_metadata(paper) -> dict:
     """Build metadata dict from Paper object for fetch response."""
     metadata = {}
@@ -133,7 +151,7 @@ async def search(query: str) -> str:
             SearchToolResult(
                 id=paper.identifier,
                 title=paper.title,
-                url=paper.openalex_id or "",
+                url=_build_paper_url(paper),
             ) for paper in results.papers
         ]
     )
@@ -199,7 +217,7 @@ async def fetch(id: str) -> str:
         id=paper.identifier,
         title=paper.title or "",
         text=text or "",
-        url=paper.openalex_id or "",
+        url=_build_paper_url(paper),
         metadata=metadata or {}
     )
 

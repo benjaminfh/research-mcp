@@ -307,10 +307,18 @@ async def _get_or_create_paper(identifier: str, metadata: PaperMetadata = None) 
 
         paper = Paper(
             identifier=identifier,
+            # Typed identifiers are carried through verbatim - each scheme stays in
+            # its own field, never coalesced into another. identifier is the master.
+            doi=metadata.doi,
+            arxiv_id=metadata.arxiv_id,
+            openalex_id=metadata.openalex_id,
             title=metadata.title,
             authors=authors,
             abstract=metadata.abstract,
-            published_date=metadata.published_date,
+            year=metadata.year,
+            citations_count=metadata.citation_count if metadata.citation_count is not None else 0,
+            pdf_url=metadata.pdf_url,
+            raw_metadata=metadata.raw_metadata,
             source=metadata.source,
             status=PaperStatus.METADATA_AVAILABLE  # We have metadata but no PDF yet
         )

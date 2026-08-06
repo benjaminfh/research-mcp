@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from typing import ClassVar, Optional, List
 from .dto import PaperMetadata, DownloadResult, SearchResult
 from core.models.enums import SourceType, PaperSource
+from core.models.identifiers import normalize_doi, is_doi
 import aiohttp
 import aiofiles
 import os
@@ -59,16 +60,12 @@ class PaperRepositoryBase(ABC):
         Returns:
             Clean DOI in bare format
         """
-        if identifier.startswith("https://doi.org/"):
-            return identifier.replace("https://doi.org/", "")
-        elif identifier.startswith("http://dx.doi.org/"):
-            return identifier.replace("http://dx.doi.org/", "")
-        return identifier
+        return normalize_doi(identifier)
 
     @staticmethod
     def _is_doi(identifier: str) -> bool:
         """Check if identifier is a DOI (10.xxxx/yyyy format)."""
-        return identifier.startswith("10.") and "/" in identifier
+        return is_doi(identifier)
 
     def _validate_identifier(self, identifier: str) -> bool:
         """
