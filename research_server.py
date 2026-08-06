@@ -27,6 +27,7 @@ This is a requirement for the OpenAI Research Tools specification.
 
 import os
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from core.config import validate_config_startup
 from auth import create_auth_provider
 from tools.paper_fetcher.paper_fetcher_parallel import fetch_paper_by_identifier_async
@@ -62,6 +63,24 @@ document content with citations.
 """
 
 mcp = FastMCP("research-server", version="1.0.0", auth=auth, instructions=server_instructions)
+
+
+def _build_paper_url(paper) -> str:
+    """
+    Build the public URL for a paper from its typed identifiers.
+
+    Coalesces in preference order - DOI link first, then the OpenAlex landing
+    page - without ever moving one identifier scheme into another's field.
+    Accepts anything carrying .doi / .openalex_id (Paper or PaperMetadata).
+
+    Returns an empty string when no identifier yields a URL.
+    """
+    if paper.doi:
+        # DOIs are stored bare (see PaperRepositoryBase._clean_doi)
+        return f"https://doi.org/{paper.doi}"
+    if paper.openalex_id:
+        return paper.openalex_id
+    return ""
 
 
 def _build_fetch_metadata(paper) -> dict:
@@ -118,6 +137,19 @@ async def search(query: str) -> str:
     """
 
     logger.info(f"[MCP][tool call][search] received request for query: {query}")
+
+    # Reject early rather than searching on nothing. An empty query fans out to
+    # an 80-result OpenAlex call, a per-paper availability check across every
+    # repository, and background PDF download plus Docling processing of the top
+    # 5 - all of it wasted. Returning no results would also tell the caller "no
+    # papers matched", which is a different and misleading answer.
+    if query is None or not query.strip():
+        logger.warning("[MCP][tool call][search] rejected empty query")
+        raise ToolError(
+            "search requires a non-empty query. Provide the topic, title, or "
+            "keywords to search for."
+        )
+
     # Use upstream searcher module for all logic
     results = await search_available_papers(
         query=query,
@@ -133,7 +165,7 @@ async def search(query: str) -> str:
             SearchToolResult(
                 id=paper.identifier,
                 title=paper.title,
-                url=paper.openalex_id or "",
+                url=_build_paper_url(paper),
             ) for paper in results.papers
         ]
     )
@@ -175,6 +207,17 @@ async def fetch(id: str) -> str:
     PDFs when available.
     """
     logger.info(f"[MCP][tool call][fetch] received request for id: {id}")
+
+    # An absent identifier is a caller bug, not a paper that could not be found.
+    # Saying so is more useful than the "Unable to fetch content" result an empty
+    # lookup would otherwise produce.
+    if id is None or not id.strip():
+        logger.warning("[MCP][tool call][fetch] rejected empty identifier")
+        raise ToolError(
+            "fetch requires a paper identifier. Use an id returned by the "
+            "search tool."
+        )
+
     # Use our existing paper fetcher (now returns Paper object)
     paper = await fetch_paper_by_identifier_async(id, wait_for_processing=True, max_wait_seconds=30)
 
@@ -199,7 +242,7 @@ async def fetch(id: str) -> str:
         id=paper.identifier,
         title=paper.title or "",
         text=text or "",
-        url=paper.openalex_id or "",
+        url=_build_paper_url(paper),
         metadata=metadata or {}
     )
 

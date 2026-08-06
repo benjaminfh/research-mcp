@@ -12,6 +12,7 @@ from sqlmodel import SQLModel, Field, JSON, Column
 from pydantic import BaseModel, field_validator, ConfigDict, model_validator
 
 from .enums import PaperStatus, PaperSource
+from .identifiers import normalize_doi, is_doi
 from ..db.serializers import PydanticType
 
 
@@ -81,9 +82,26 @@ class Paper(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     model_config = ConfigDict(
-        # Enable this later when we're confident: extra='forbid'
+        # NOTE: extra='forbid' has no effect on SQLModel table=True models - SQLModel
+        # bypasses pydantic's __init__ and silently discards unknown keys. __init__
+        # below enforces the same intent explicitly.
         validate_assignment=True  # Validate when fields are assigned after creation
     )
+
+    def __init__(self, **data):
+        """
+        Reject unknown fields loudly.
+
+        SQLModel would otherwise drop them silently - a field name typo, or a field
+        that exists on PaperMetadata but not here, disappears without any error.
+        """
+        unknown = set(data) - set(type(self).model_fields)
+        if unknown:
+            raise TypeError(
+                f"Paper() got unknown field(s): {sorted(unknown)}. "
+                f"Valid fields: {sorted(type(self).model_fields)}"
+            )
+        super().__init__(**data)
 
     def __setattr__(self, name, value):
         """Override to update timestamp when any field changes."""
@@ -94,6 +112,25 @@ class Paper(SQLModel, table=True):
         # Mark as initialized after the first complete setup
         if not hasattr(self, '_initialized'):
             super().__setattr__('_initialized', True)
+
+    @field_validator('doi')
+    @classmethod
+    def validate_doi(cls, v):
+        """
+        Keep the doi field holding a bare DOI and nothing else.
+
+        URL-form DOIs are normalised; identifiers belonging to another scheme
+        (an OpenAlex or arXiv ID) are rejected rather than quietly stored here.
+        """
+        if v is None:
+            return None
+        normalized = normalize_doi(v)
+        if not is_doi(normalized):
+            raise ValueError(
+                f"doi must be a bare DOI (10.xxxx/yyyy), got {v!r}. "
+                f"Identifiers from other schemes belong in their own field."
+            )
+        return normalized
 
     @field_validator('year')
     @classmethod

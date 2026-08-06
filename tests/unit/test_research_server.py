@@ -10,10 +10,17 @@ import os
 import pytest
 from unittest.mock import AsyncMock, Mock, patch, MagicMock
 from datetime import datetime, timezone
+from fastmcp.exceptions import ToolError
 
 # Import the modules under test
 import research_server
-from research_server import _build_fetch_metadata, SEARCH_RESULTS, SEARCH_RESULTS_MULTIPLIER, PREFETCH_TOP_N
+from research_server import (
+    _build_fetch_metadata,
+    _build_paper_url,
+    SEARCH_RESULTS,
+    SEARCH_RESULTS_MULTIPLIER,
+    PREFETCH_TOP_N
+)
 
 # Access the underlying functions from FastMCP FunctionTool objects
 search = research_server.search.fn
@@ -24,6 +31,7 @@ from tools.base.dto import PaperMetadata, SearchResult
 
 # Import test utilities
 from conftest import (
+    decode_tool_result,
     assert_valid_search_result,
     assert_valid_fetch_result
 )
@@ -51,7 +59,7 @@ class TestSearchEndpoint:
             mock_search.return_value = sample_search_result
 
             # Call the search endpoint
-            result = await search(query)
+            result = decode_tool_result(await search(query))
 
             # Verify the upstream function was called correctly
             mock_search.assert_called_once_with(
@@ -90,7 +98,7 @@ class TestSearchEndpoint:
         with patch('research_server.search_available_papers') as mock_search:
             mock_search.return_value = empty_result
 
-            result = await search(query)
+            result = decode_tool_result(await search(query))
 
             # Verify result structure is maintained
             assert_valid_search_result(result)
@@ -143,7 +151,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = sample_paper_entity
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify the upstream function was called correctly
             mock_fetch.assert_called_once_with(
@@ -177,7 +185,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = processing_paper
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify result structure
             assert_valid_fetch_result(result)
@@ -204,7 +212,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = abstract_paper
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify result structure
             assert_valid_fetch_result(result)
@@ -231,7 +239,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = unavailable_paper
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify result structure
             assert_valid_fetch_result(result)
@@ -258,12 +266,40 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = paper_with_doi
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
-            # Verify URL is properly cleaned and formatted
-            expected_url = "https://doi.org/10.1000/test.doi"
-            # Note: The actual URL generation logic should be tested here
-            # based on the implementation in research_server.py
+            # The prefixed DOI is normalised on the entity, so the URL carries
+            # exactly one https://doi.org/ prefix rather than a doubled one
+            assert result["url"] == "https://doi.org/10.1000/test.doi"
+
+
+class TestBuildPaperUrl:
+    """Test cases for _build_paper_url identifier coalescing."""
+
+    def test_doi_is_preferred_over_openalex_id(self):
+        paper = Paper(
+            identifier="x",
+            doi="10.1000/test.doi",
+            openalex_id="https://openalex.org/W1"
+        )
+        assert _build_paper_url(paper) == "https://doi.org/10.1000/test.doi"
+
+    def test_openalex_id_is_used_when_there_is_no_doi(self):
+        paper = Paper(identifier="x", openalex_id="https://openalex.org/W1")
+        assert _build_paper_url(paper) == "https://openalex.org/W1"
+
+    def test_empty_string_when_no_identifier_yields_a_url(self):
+        assert _build_paper_url(Paper(identifier="x")) == ""
+
+    def test_same_rule_applies_to_search_metadata(self):
+        """search() passes PaperMetadata and fetch() passes Paper - one rule for both."""
+        metadata = PaperMetadata(identifier="x", doi="10.1000/test.doi")
+        assert _build_paper_url(metadata) == "https://doi.org/10.1000/test.doi"
+
+    def test_url_form_doi_does_not_produce_a_doubled_prefix(self):
+        """The doi validator normalises first, so the prefix is applied once."""
+        paper = Paper(identifier="x", doi="https://doi.org/10.1000/test.doi")
+        assert _build_paper_url(paper) == "https://doi.org/10.1000/test.doi"
 
 
 class TestBuildFetchMetadata:
@@ -419,53 +455,72 @@ class TestConfigurationManagement:
 class TestErrorHandling:
     """Test cases for error handling and edge cases."""
 
+    @pytest.mark.parametrize("empty_query", ["", "   ", "\t\n", None])
     @pytest.mark.asyncio
-    async def test_search_with_invalid_query(self, mock_environment_variables):
+    async def test_search_rejects_empty_queries(self, empty_query, mock_environment_variables):
         """
-        Test search endpoint with edge case queries.
+        Empty and whitespace-only queries are rejected before any work happens.
 
-        Verifies that unusual query inputs are handled appropriately.
+        Searching on nothing costs an 80-result OpenAlex call, an availability
+        check per paper across every repository, and background PDF download
+        plus Docling processing of the top 5. It would also report "no papers
+        matched", which is a different answer to "your query was empty".
         """
-        test_queries = ["", "   ", None]
+        with patch('research_server.search_available_papers') as mock_search:
+            with pytest.raises(ToolError, match="non-empty query"):
+                await search(empty_query)
 
-        for query in test_queries:
-            with patch('research_server.search_available_papers') as mock_search:
-                empty_result = SearchResult.empty_search_result()
-                mock_search.return_value = empty_result
-
-                # Should handle gracefully, not crash
-                try:
-                    result = await search(query or "")
-                    assert_valid_search_result(result)
-                except Exception as e:
-                    # If it raises an exception, it should be a meaningful one
-                    assert str(e) != ""
+            # Rejection has to happen before the upstream search is reached
+            mock_search.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_fetch_with_invalid_identifier(self):
+    async def test_search_accepts_query_padded_with_whitespace(
+        self,
+        sample_search_result,
+        mock_environment_variables
+    ):
+        """A query that is non-empty once stripped is a valid search."""
+        with patch('research_server.search_available_papers') as mock_search:
+            mock_search.return_value = sample_search_result
+
+            result = decode_tool_result(await search("  machine learning  "))
+
+            assert_valid_search_result(result)
+            mock_search.assert_called_once()
+
+    @pytest.mark.parametrize("empty_identifier", ["", "   ", "\t\n", None])
+    @pytest.mark.asyncio
+    async def test_fetch_rejects_empty_identifiers(self, empty_identifier):
         """
-        Test fetch endpoint with invalid paper identifiers.
+        An absent identifier is a caller bug, not a paper that cannot be found.
 
-        Verifies that invalid or malformed identifiers are handled
-        appropriately by the upstream functions.
+        Rejecting says exactly that, rather than reporting "Unable to fetch
+        content" and leaving the caller to guess which of the two happened.
         """
-        invalid_ids = ["", "   ", "invalid-doi", None]
+        with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
+            with pytest.raises(ToolError, match="requires a paper identifier"):
+                await fetch(empty_identifier)
 
-        for paper_id in invalid_ids:
-            with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
-                # Mock upstream to return a not-found paper
-                not_found_paper = Paper(
-                    identifier=paper_id or "unknown",
-                    status=PaperStatus.DOI_NOT_FOUND
-                )
-                mock_fetch.return_value = not_found_paper
+            # Rejection has to happen before the upstream lookup is reached
+            mock_fetch.assert_not_called()
 
-                try:
-                    result = await fetch(paper_id or "")
-                    assert_valid_fetch_result(result)
-                except Exception as e:
-                    # If it raises an exception, verify it's handled appropriately
-                    assert str(e) != ""
+    @pytest.mark.asyncio
+    async def test_fetch_reports_unresolvable_identifier_as_content(self):
+        """
+        A non-empty identifier that resolves to nothing is a real lookup that
+        failed, so it returns a normal result explaining that - not an error.
+        """
+        with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
+            mock_fetch.return_value = Paper(
+                identifier="invalid-doi",
+                status=PaperStatus.DOI_NOT_FOUND
+            )
+
+            result = decode_tool_result(await fetch("invalid-doi"))
+
+            assert_valid_fetch_result(result)
+            assert result["id"] == "invalid-doi"
+            assert "Unable to fetch content" in result["text"]
 
 
 class TestIntegrationScenarios:
@@ -489,7 +544,7 @@ class TestIntegrationScenarios:
         # Step 1: Search for papers
         with patch('research_server.search_available_papers') as mock_search:
             mock_search.return_value = sample_search_result
-            search_result = await search(query)
+            search_result = decode_tool_result(await search(query))
 
             # Verify we got results
             assert len(search_result["results"]) > 0
@@ -505,7 +560,7 @@ class TestIntegrationScenarios:
                 status=PaperStatus.COMPLETED
             )
             mock_fetch.return_value = matching_paper
-            fetch_result = await fetch(paper_id)
+            fetch_result = decode_tool_result(await fetch(paper_id))
 
             # Verify fetch worked with search result
             assert fetch_result["id"] == paper_id
@@ -537,7 +592,7 @@ class TestIntegrationScenarios:
         with patch('research_server.search_available_papers') as mock_search:
             mock_search.return_value = sample_search_result
 
-            result = await search(query)
+            result = decode_tool_result(await search(query))
 
             # Verify prefetch parameters were passed correctly using actual environment values
             mock_search.assert_called_once_with(

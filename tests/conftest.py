@@ -266,6 +266,21 @@ def async_mock_helper():
 
 
 # Test assertion helpers
+def decode_tool_result(raw: str) -> Dict[str, Any]:
+    """
+    Decode the JSON string returned by an MCP tool into a dict.
+
+    search() and fetch() return serialised JSON (model_dump_json), not dicts -
+    see the research_server module docstring. The assertion helpers below
+    validate the decoded structure, so tool results must be passed through
+    here first.
+    """
+    assert isinstance(raw, str), (
+        f"MCP tools must return a JSON string, got {type(raw).__name__}"
+    )
+    return json.loads(raw)
+
+
 def assert_valid_search_result(result: Dict[str, Any]):
     """Validate search result structure matches OpenAI Research Tools spec."""
     assert "results" in result

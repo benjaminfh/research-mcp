@@ -18,10 +18,10 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("unpaywall_tools")
 
 # Config - Unpaywall requires a real email for politeness
-# They use this to contact you if there are issues with your usage
+# They use this to contact you if there are issues with your usage.
+# Without it the source is not registered at all - see is_configured() and the
+# repository map in paper_fetcher_parallel, which logs the reason once at startup.
 UNPAYWALL_EMAIL = os.getenv("UNPAYWALL_EMAIL")
-if not UNPAYWALL_EMAIL:
-    logger.warning("UNPAYWALL_EMAIL not configured - Unpaywall API calls will fail. Set UNPAYWALL_EMAIL in .env")
 UNPAYWALL_BASE_URL = "https://api.unpaywall.org/v2"
 
 
@@ -39,6 +39,17 @@ class UnpaywallRepository(PaperRepositoryBase):
     has_pdf_url = True           # Extracts PDF URLs from metadata
     has_custom_download = False  # Uses standard HTTP download
     has_citation_data = False
+
+    @staticmethod
+    def is_configured() -> bool:
+        """
+        Whether this source can be used at all.
+
+        The Unpaywall API requires an email parameter, so without UNPAYWALL_EMAIL
+        there is no request we can legally make. Callers use this to leave the
+        source out rather than register it and fail on every lookup.
+        """
+        return bool(UNPAYWALL_EMAIL)
 
     @staticmethod
     def matches_native_identifier(identifier: str) -> bool:
@@ -74,6 +85,16 @@ class UnpaywallRepository(PaperRepositoryBase):
 
     async def _get_metadata_impl(self, identifier: str) -> Optional[PaperMetadata]:
         """Implement metadata lookup using Unpaywall API."""
+        # Deliberately outside the try below, which returns None on any failure.
+        # Reaching here unconfigured is a wiring bug, not a lookup that missed,
+        # and must not be reported as "this paper has no open access copy".
+        if not UNPAYWALL_EMAIL:
+            raise RuntimeError(
+                "UnpaywallRepository was called without UNPAYWALL_EMAIL set. It "
+                "should have been excluded from the repository map - see "
+                "UnpaywallRepository.is_configured()."
+            )
+
         try:
             # Clean DOI (remove https://doi.org/ prefix if present)
             doi = identifier
