@@ -10,6 +10,7 @@ import os
 import pytest
 from unittest.mock import AsyncMock, Mock, patch, MagicMock
 from datetime import datetime, timezone
+from fastmcp.exceptions import ToolError
 
 # Import the modules under test
 import research_server
@@ -454,53 +455,72 @@ class TestConfigurationManagement:
 class TestErrorHandling:
     """Test cases for error handling and edge cases."""
 
+    @pytest.mark.parametrize("empty_query", ["", "   ", "\t\n", None])
     @pytest.mark.asyncio
-    async def test_search_with_invalid_query(self, mock_environment_variables):
+    async def test_search_rejects_empty_queries(self, empty_query, mock_environment_variables):
         """
-        Test search endpoint with edge case queries.
+        Empty and whitespace-only queries are rejected before any work happens.
 
-        Verifies that unusual query inputs are handled appropriately.
+        Searching on nothing costs an 80-result OpenAlex call, an availability
+        check per paper across every repository, and background PDF download
+        plus Docling processing of the top 5. It would also report "no papers
+        matched", which is a different answer to "your query was empty".
         """
-        test_queries = ["", "   ", None]
+        with patch('research_server.search_available_papers') as mock_search:
+            with pytest.raises(ToolError, match="non-empty query"):
+                await search(empty_query)
 
-        for query in test_queries:
-            with patch('research_server.search_available_papers') as mock_search:
-                empty_result = SearchResult.empty_search_result()
-                mock_search.return_value = empty_result
-
-                # Should handle gracefully, not crash
-                try:
-                    result = decode_tool_result(await search(query or ""))
-                    assert_valid_search_result(result)
-                except Exception as e:
-                    # If it raises an exception, it should be a meaningful one
-                    assert str(e) != ""
+            # Rejection has to happen before the upstream search is reached
+            mock_search.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_fetch_with_invalid_identifier(self):
+    async def test_search_accepts_query_padded_with_whitespace(
+        self,
+        sample_search_result,
+        mock_environment_variables
+    ):
+        """A query that is non-empty once stripped is a valid search."""
+        with patch('research_server.search_available_papers') as mock_search:
+            mock_search.return_value = sample_search_result
+
+            result = decode_tool_result(await search("  machine learning  "))
+
+            assert_valid_search_result(result)
+            mock_search.assert_called_once()
+
+    @pytest.mark.parametrize("empty_identifier", ["", "   ", "\t\n", None])
+    @pytest.mark.asyncio
+    async def test_fetch_rejects_empty_identifiers(self, empty_identifier):
         """
-        Test fetch endpoint with invalid paper identifiers.
+        An absent identifier is a caller bug, not a paper that cannot be found.
 
-        Verifies that invalid or malformed identifiers are handled
-        appropriately by the upstream functions.
+        Rejecting says exactly that, rather than reporting "Unable to fetch
+        content" and leaving the caller to guess which of the two happened.
         """
-        invalid_ids = ["", "   ", "invalid-doi", None]
+        with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
+            with pytest.raises(ToolError, match="requires a paper identifier"):
+                await fetch(empty_identifier)
 
-        for paper_id in invalid_ids:
-            with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
-                # Mock upstream to return a not-found paper
-                not_found_paper = Paper(
-                    identifier=paper_id or "unknown",
-                    status=PaperStatus.DOI_NOT_FOUND
-                )
-                mock_fetch.return_value = not_found_paper
+            # Rejection has to happen before the upstream lookup is reached
+            mock_fetch.assert_not_called()
 
-                try:
-                    result = decode_tool_result(await fetch(paper_id or ""))
-                    assert_valid_fetch_result(result)
-                except Exception as e:
-                    # If it raises an exception, verify it's handled appropriately
-                    assert str(e) != ""
+    @pytest.mark.asyncio
+    async def test_fetch_reports_unresolvable_identifier_as_content(self):
+        """
+        A non-empty identifier that resolves to nothing is a real lookup that
+        failed, so it returns a normal result explaining that - not an error.
+        """
+        with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
+            mock_fetch.return_value = Paper(
+                identifier="invalid-doi",
+                status=PaperStatus.DOI_NOT_FOUND
+            )
+
+            result = decode_tool_result(await fetch("invalid-doi"))
+
+            assert_valid_fetch_result(result)
+            assert result["id"] == "invalid-doi"
+            assert "Unable to fetch content" in result["text"]
 
 
 class TestIntegrationScenarios:
