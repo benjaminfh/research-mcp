@@ -24,6 +24,7 @@ from tools.base.dto import PaperMetadata, SearchResult
 
 # Import test utilities
 from conftest import (
+    decode_tool_result,
     assert_valid_search_result,
     assert_valid_fetch_result
 )
@@ -51,7 +52,7 @@ class TestSearchEndpoint:
             mock_search.return_value = sample_search_result
 
             # Call the search endpoint
-            result = await search(query)
+            result = decode_tool_result(await search(query))
 
             # Verify the upstream function was called correctly
             mock_search.assert_called_once_with(
@@ -90,7 +91,7 @@ class TestSearchEndpoint:
         with patch('research_server.search_available_papers') as mock_search:
             mock_search.return_value = empty_result
 
-            result = await search(query)
+            result = decode_tool_result(await search(query))
 
             # Verify result structure is maintained
             assert_valid_search_result(result)
@@ -143,7 +144,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = sample_paper_entity
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify the upstream function was called correctly
             mock_fetch.assert_called_once_with(
@@ -177,7 +178,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = processing_paper
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify result structure
             assert_valid_fetch_result(result)
@@ -204,7 +205,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = abstract_paper
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify result structure
             assert_valid_fetch_result(result)
@@ -231,7 +232,7 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = unavailable_paper
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
             # Verify result structure
             assert_valid_fetch_result(result)
@@ -435,7 +436,7 @@ class TestErrorHandling:
 
                 # Should handle gracefully, not crash
                 try:
-                    result = await search(query or "")
+                    result = decode_tool_result(await search(query or ""))
                     assert_valid_search_result(result)
                 except Exception as e:
                     # If it raises an exception, it should be a meaningful one
@@ -461,7 +462,7 @@ class TestErrorHandling:
                 mock_fetch.return_value = not_found_paper
 
                 try:
-                    result = await fetch(paper_id or "")
+                    result = decode_tool_result(await fetch(paper_id or ""))
                     assert_valid_fetch_result(result)
                 except Exception as e:
                     # If it raises an exception, verify it's handled appropriately
@@ -489,7 +490,7 @@ class TestIntegrationScenarios:
         # Step 1: Search for papers
         with patch('research_server.search_available_papers') as mock_search:
             mock_search.return_value = sample_search_result
-            search_result = await search(query)
+            search_result = decode_tool_result(await search(query))
 
             # Verify we got results
             assert len(search_result["results"]) > 0
@@ -505,7 +506,7 @@ class TestIntegrationScenarios:
                 status=PaperStatus.COMPLETED
             )
             mock_fetch.return_value = matching_paper
-            fetch_result = await fetch(paper_id)
+            fetch_result = decode_tool_result(await fetch(paper_id))
 
             # Verify fetch worked with search result
             assert fetch_result["id"] == paper_id
@@ -537,7 +538,7 @@ class TestIntegrationScenarios:
         with patch('research_server.search_available_papers') as mock_search:
             mock_search.return_value = sample_search_result
 
-            result = await search(query)
+            result = decode_tool_result(await search(query))
 
             # Verify prefetch parameters were passed correctly using actual environment values
             mock_search.assert_called_once_with(
