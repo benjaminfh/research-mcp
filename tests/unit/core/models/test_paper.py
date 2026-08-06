@@ -9,6 +9,7 @@ import pytest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import patch, mock_open
+from pydantic import ValidationError
 
 from core.models.paper import Paper, Author, ProcessedVersion, PaperProcessingDiagnostics
 from core.models.enums import PaperStatus, PaperSource
@@ -691,6 +692,62 @@ class TestPaperToolDump:
         assert tool_data["title"] == ""  # Should default to empty string
         assert tool_data["text"] == ""   # Should default to empty string
         assert tool_data["url"] is None  # Should be None for missing PDF URL
+
+
+class TestPaperIdentifierFields:
+    """Test cases for identifier field invariants on Paper."""
+
+    def test_url_form_doi_is_normalised_to_bare(self):
+        paper = Paper(identifier="x", doi="https://doi.org/10.1038/nature12373")
+        assert paper.doi == "10.1038/nature12373"
+
+    def test_absent_doi_stays_none(self):
+        assert Paper(identifier="x", doi=None).doi is None
+
+    @pytest.mark.parametrize("foreign_identifier", [
+        "https://openalex.org/W2741809807",  # OpenAlex ID
+        "2103.12345",                        # arXiv ID
+    ])
+    def test_identifiers_from_other_schemes_are_rejected(self, foreign_identifier):
+        """An OpenAlex or arXiv ID must never be storable in the doi field."""
+        with pytest.raises(ValidationError):
+            Paper(identifier="x", doi=foreign_identifier)
+
+    def test_doi_is_validated_on_assignment_not_only_creation(self):
+        paper = Paper(identifier="x", doi="10.1/a")
+        paper.doi = "https://doi.org/10.2/b"
+        assert paper.doi == "10.2/b"
+
+    def test_each_scheme_coexists_in_its_own_field(self):
+        paper = Paper(
+            identifier="10.1038/nature12373",
+            doi="10.1038/nature12373",
+            arxiv_id="2301.00001",
+            openalex_id="https://openalex.org/W123456789",
+        )
+        assert paper.doi == "10.1038/nature12373"
+        assert paper.arxiv_id == "2301.00001"
+        assert paper.openalex_id == "https://openalex.org/W123456789"
+
+
+class TestPaperUnknownFields:
+    """Test cases for the unknown-field guard on Paper."""
+
+    def test_unknown_field_is_rejected_loudly(self):
+        """
+        SQLModel table models discard unknown keys before validation runs, so
+        __init__ checks them itself. published_date is the field that actually
+        regressed - it was passed on every paper creation and never stored.
+        """
+        with pytest.raises(TypeError) as exc_info:
+            Paper(identifier="x", published_date="2013-01-01")
+
+        assert "published_date" in str(exc_info.value)
+
+    def test_known_fields_are_still_accepted(self):
+        paper = Paper(identifier="x", title="Test", year=2013)
+        assert paper.title == "Test"
+        assert paper.year == 2013
 
 
 class TestAuthorModel:

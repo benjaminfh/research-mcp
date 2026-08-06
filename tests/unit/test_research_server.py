@@ -13,7 +13,13 @@ from datetime import datetime, timezone
 
 # Import the modules under test
 import research_server
-from research_server import _build_fetch_metadata, SEARCH_RESULTS, SEARCH_RESULTS_MULTIPLIER, PREFETCH_TOP_N
+from research_server import (
+    _build_fetch_metadata,
+    _build_paper_url,
+    SEARCH_RESULTS,
+    SEARCH_RESULTS_MULTIPLIER,
+    PREFETCH_TOP_N
+)
 
 # Access the underlying functions from FastMCP FunctionTool objects
 search = research_server.search.fn
@@ -259,12 +265,40 @@ class TestFetchEndpoint:
         with patch('research_server.fetch_paper_by_identifier_async') as mock_fetch:
             mock_fetch.return_value = paper_with_doi
 
-            result = await fetch(paper_id)
+            result = decode_tool_result(await fetch(paper_id))
 
-            # Verify URL is properly cleaned and formatted
-            expected_url = "https://doi.org/10.1000/test.doi"
-            # Note: The actual URL generation logic should be tested here
-            # based on the implementation in research_server.py
+            # The prefixed DOI is normalised on the entity, so the URL carries
+            # exactly one https://doi.org/ prefix rather than a doubled one
+            assert result["url"] == "https://doi.org/10.1000/test.doi"
+
+
+class TestBuildPaperUrl:
+    """Test cases for _build_paper_url identifier coalescing."""
+
+    def test_doi_is_preferred_over_openalex_id(self):
+        paper = Paper(
+            identifier="x",
+            doi="10.1000/test.doi",
+            openalex_id="https://openalex.org/W1"
+        )
+        assert _build_paper_url(paper) == "https://doi.org/10.1000/test.doi"
+
+    def test_openalex_id_is_used_when_there_is_no_doi(self):
+        paper = Paper(identifier="x", openalex_id="https://openalex.org/W1")
+        assert _build_paper_url(paper) == "https://openalex.org/W1"
+
+    def test_empty_string_when_no_identifier_yields_a_url(self):
+        assert _build_paper_url(Paper(identifier="x")) == ""
+
+    def test_same_rule_applies_to_search_metadata(self):
+        """search() passes PaperMetadata and fetch() passes Paper - one rule for both."""
+        metadata = PaperMetadata(identifier="x", doi="10.1000/test.doi")
+        assert _build_paper_url(metadata) == "https://doi.org/10.1000/test.doi"
+
+    def test_url_form_doi_does_not_produce_a_doubled_prefix(self):
+        """The doi validator normalises first, so the prefix is applied once."""
+        paper = Paper(identifier="x", doi="https://doi.org/10.1000/test.doi")
+        assert _build_paper_url(paper) == "https://doi.org/10.1000/test.doi"
 
 
 class TestBuildFetchMetadata:
