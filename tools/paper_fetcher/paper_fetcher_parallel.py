@@ -14,6 +14,7 @@ from core.parallel_processing import get_parallel_queue_manager, JobType
 from core.models.enums import JobStatus
 from sqlmodel import Session, select
 from tools.base.dto import PaperMetadata, PaperAvailability
+from tools.base import PaperRepositoryBase
 from core.models.paper import Paper
 from core.models.enums import PaperStatus, PaperSource
 from tools.openalex.openalex import OpenAlexRepository
@@ -30,13 +31,28 @@ DEFAULT_PROCESSING_RATE_SECONDS_PER_MB = 3  # Default estimate if no historical 
 MAX_WAIT_TIME = 30  # Maximum time to wait for small files (seconds)
 POLL_INTERVAL = 1  # How often to check status when polling (seconds)
 
-# Map PaperSource enum to repository instances
-available_repository_map = {
+# Map PaperSource enum to repository instances.
+#
+# Insertion order is download priority - _download_pdf_from_sources walks
+# availability.sources, which is built by iterating this map.
+#
+# A source that cannot be used is left out entirely rather than registered and
+# failing on every call. That keeps "no PDF found here" meaning what it says.
+available_repository_map: Dict[PaperSource, PaperRepositoryBase] = {
     PaperSource.OPENALEX: OpenAlexRepository(),
-    PaperSource.UNPAYWALL: UnpaywallRepository(),
-    PaperSource.ARXIV: ArXivRepository(),
-    PaperSource.PDF_MIRROR: PDFMirrorsRepository()
 }
+
+if UnpaywallRepository.is_configured():
+    available_repository_map[PaperSource.UNPAYWALL] = UnpaywallRepository()
+else:
+    logger.warning(
+        "Unpaywall source disabled: UNPAYWALL_EMAIL is not set. Open access PDFs "
+        "that only Unpaywall can resolve will not be found. Set UNPAYWALL_EMAIL "
+        "to enable it."
+    )
+
+available_repository_map[PaperSource.ARXIV] = ArXivRepository()
+available_repository_map[PaperSource.PDF_MIRROR] = PDFMirrorsRepository()
 
 async def _wait_for_processing_parallel(
     job_id: str,
@@ -201,10 +217,12 @@ async def _resolve_identifier_to_metadata(identifier: str) -> Optional[PaperMeta
                 logger.debug(f"Failed to fetch from native repo {repo.source_name.value}: {e}")
 
     # Second pass: DOI is universal, try all DOI-capable repos
-    from tools.base import PaperRepositoryBase
     if PaperRepositoryBase._is_doi(identifier):
-        for repo in [available_repository_map[PaperSource.OPENALEX],
-                     available_repository_map[PaperSource.UNPAYWALL]]:
+        doi_capable_repos = [available_repository_map[PaperSource.OPENALEX]]
+        if PaperSource.UNPAYWALL in available_repository_map:
+            doi_capable_repos.append(available_repository_map[PaperSource.UNPAYWALL])
+
+        for repo in doi_capable_repos:
             try:
                 metadata = await repo.get_metadata_async(identifier)
                 if metadata:
